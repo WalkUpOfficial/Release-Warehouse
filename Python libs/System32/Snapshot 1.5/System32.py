@@ -459,8 +459,8 @@ class mouse:
             time.sleep(wait)
 
 class file:
-    def Self():
-        return os.path.abspath(sys.argv[0])
+    def Self(): return os.path.abspath(sys.argv[0])
+    def Self_dir(): return os.path.dirname(os.path.abspath(sys.argv[0]))
     
     def startup(path):
         os.startfile(path)
