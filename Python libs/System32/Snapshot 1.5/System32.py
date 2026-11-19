@@ -564,6 +564,19 @@ class date:
         when = s.second
         return when
 class mpv:
+    @staticmethod
+    def sound_music(path):
+        pygame.mixer.init()
+        def _play():
+            try:
+                pygame.mixer.music.load(path)
+                pygame.mixer.music.play()
+            except Exception as e:
+                print(f"播放出错: {e}")
+        t = threading.Thread(target=_play)
+        t.daemon = True
+        t.start()
+
     class mp4:
         def show(path=None, title='mp4', arrow='none', bgcolor='black', one=False, first=False, maximization=True, width=750, hight=440):
             if path:
