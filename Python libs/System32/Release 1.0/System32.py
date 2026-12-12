@@ -6,6 +6,7 @@ import ctypes
 import time
 import tkinter as tk
 import math
+import pyperclip
 import random
 import os
 import shutil
@@ -20,13 +21,28 @@ from datetime import datetime
 import edge_tts
 import asyncio
 import playsound
-import vlc
 from tkinter import messagebox
 import time as tm
 import re
 import hashlib
 import sys
-from ctypes import windll, byref, c_int
+from ctypes import windll, byref, c_int, cast, POINTER
+os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = "1"
+import pygame
+from pycaw.pycaw import AudioUtilities
+import win32com.client
+from vosk import Model, KaldiRecognizer, SetLogLevel
+import json
+import pythoncom
+import pyaudio
+import pystray
+from PIL import Image, ImageDraw
+from pycaw.pycaw import AudioUtilities
+from comtypes import CLSCTX_ALL, CoInitialize, CoUninitialize
+import wave
+import numpy as np
+
+speaker = win32com.client.Dispatch("SAPI.SpVoice")
 
 voices = {
         '女-普通': 'zh-CN-XiaoxiaoNeural',
@@ -168,6 +184,87 @@ SPECIAL_KEYS = {
     'f11': win32con.VK_F11,
     'f12': win32con.VK_F12,
 }
+
+def OnSystemTray(title='Python', menus=None, icon=None, on_exit=None, left_button=None):
+    import threading
+    tray_stop_flag = threading.Event()
+
+    icon = Image.open(icon) if icon is not None else None
+    if menus is None:
+        menus = {}
+    if icon is None:
+        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.ellipse([12,12,52,52], outline=(40,120,200), width=3)
+        d.ellipse([22,22,32,32], fill=(40,120,200))
+        icon = img
+
+    def exit_action(icon_param, item):
+        icon_param.stop()
+        tray_stop_flag.set()  # 标记托盘已停止
+        if on_exit is not None:
+            on_exit()
+
+    menu_items = []
+    for text, callback in menus.items():
+        if text == "separator":
+            sep_type = callback
+            if sep_type == "Auto":
+                menu_items.append(pystray.Menu.SEPARATOR)
+            elif sep_type == "far":
+                menu_items.append(pystray.Menu.SEPARATOR)
+                menu_items.append(pystray.Menu.SEPARATOR)
+            elif sep_type == "near":
+                menu_items.append(pystray.Menu.SEPARATOR)
+        else:
+            menu_items.append(pystray.MenuItem(text, callback))
+    menu_items.append(pystray.Menu.SEPARATOR)
+    menu_items.append(pystray.MenuItem("退出", exit_action))
+    right_menu = pystray.Menu(*menu_items)
+    left_menu = None
+    left_click_func = None
+    if left_button is not None:
+        if left_button == "Auto":
+            left_menu = right_menu
+        elif isinstance(left_button, dict):
+            l_menu_items = []
+            for t, cb in left_button.items():
+                if t == "separator":
+                    sep_type = cb
+                    if sep_type == "Auto":
+                        l_menu_items.append(pystray.Menu.SEPARATOR)
+                    elif sep_type == "far":
+                        l_menu_items.append(pystray.Menu.SEPARATOR)
+                        l_menu_items.append(pystray.Menu.SEPARATOR)
+                    elif sep_type == "near":
+                        l_menu_items.append(pystray.Menu.SEPARATOR)
+                    else:
+                        l_menu_items.append(pystray.MenuItem(t, cb))
+            left_menu = pystray.Menu(*l_menu_items)
+        elif callable(left_button):
+            left_click_func = left_button
+
+    tray_icon = pystray.Icon(
+        "battery_protector",
+        icon,
+        title=title,
+        menu=right_menu
+    )
+    if left_click_func is not None:
+        tray_icon.on_click = left_click_func
+    elif left_menu is not None:
+        tray_icon.on_click = lambda icon, button: icon.show_menu() if button == pystray.MouseButton.LEFT else None
+
+    # 托盘主函数，放到子线程执行
+    def _tray_thread():
+        tray_icon.run()
+
+    # 启动托盘线程，daemon=True：主线程退出自动带走托盘
+    t = threading.Thread(target=_tray_thread, daemon=True)
+    t.start()
+
+    # 返回停止事件，外部可以拿它判断托盘是否退出（可选）
+    return tray_stop_flag
 
 def shutdown():
     os.system("shutdown /s /t 1")
@@ -449,16 +546,16 @@ class mouse:
             time.sleep(wait)
 
 class file:
+    def Self(): return os.path.abspath(sys.argv[0])
+    def Self_dir(): return os.path.dirname(file.Self())
+    
     def startup(path):
         os.startfile(path)
 
     def delete(path):
-        try:
-            shutil.rmtree(path)
-        except NotADirectoryError:
-            os.remove(path)
-        except Exception:
-            raise FileNotFoundError(Exception)
+        try: shutil.rmtree(path)
+        except NotADirectoryError: os.remove(path)
+        except Exception: raise FileNotFoundError(Exception)
 
     def copy(file, dir):
         shutil.copy2(file, dir)
@@ -538,6 +635,10 @@ class date:
         s = datetime.now()
         when = f'[{s.hour}:{s.minute}:{s.second}]'
         return when
+    def day():
+        s = datetime.now()
+        when = s.day
+        return when
     def hour():
         s = datetime.now()
         when = s.hour
@@ -550,92 +651,96 @@ class date:
         s = datetime.now()
         when = s.second
         return when
+
 class mpv:
     class mp3:
-        async def generate_audio(path=file.user(), name='temp', text='此音频由 e d g e t t s 库生成', voice='女-普通', speed='+0%', volumed='+0%'):
-            using_voice = voices.get(voice, 'zh-CN-YunxiNeural')
-            file = path+'\\'+name+'.mp3'
-            
-            await edge_tts.Communicate(text, using_voice, rate=speed, volume=volumed).save(file)
-            
-            return file
-
-        def casting(path=file.user(), name='temp', text='此音频由 e d g e t t s 库生成', voice='女-普通', speed='+0%', volumed='+0%'):
-            def _run_async():
-                asyncio.run(System32.mpv.mp3.generate_audio(path, name, text, voice, speed, volumed))
-            
-            t = threading.Thread(target=_run_async)
-            t.start()
-
         @staticmethod
-        def music(MusicPath):
+        def sound_music(path, volume="30%"):
+            pygame.mixer.init()
+            main_pid = os.getpid()
             def _play():
+                CoInitialize()
                 try:
-                    playsound.playsound(MusicPath)
-                except Exception as e:
-                    print(f"播放出错: {e}")
+                    vol_str = volume.strip('%')
+                    vol_percent = float(vol_str)
+                    target_vol = max(0.0, min(2.0, vol_percent / 100.0))
 
+                    pygame.mixer.music.set_volume(1.0)
+                    pygame.mixer.music.load(path)
+                    pygame.mixer.music.play()
+
+                    found = False
+                    for _ in range(8):
+                        sessions = AudioUtilities.GetAllSessions()
+                        for s in sessions:
+                            if s.ProcessId == main_pid:
+                                s.SimpleAudioVolume.SetMasterVolume(target_vol, None)
+                                found = True
+                                break
+                        if found:
+                            break
+                        time.sleep(0.08)
+                    if not found: print("警告：未找到音频会话，音量设置失效")
+                except Exception as e: print(f"播放出错: {e}")
+                finally: CoUninitialize()
             t = threading.Thread(target=_play)
             t.daemon = True
             t.start()
 
-        def take(paths=file.user(), names='temp', texts='此音频由 e d g e t t s 库生成', voices='女-普通', speeds='+0%', volumeds='+0%'):
-            def _task():
-                System32.mpv.mp3.casting(path=paths, name=names, text=texts, voice=voices, speed=speeds, volumed=volumeds)
-                asyncio.run(System32.mpv.mp3.generate_audio(paths, names, texts, voices, speeds, volumeds))
-                
-                System32.mpv.mp3.music(paths+'\\'+names+'.mp3')
-                os.remove(paths+'\\'+names+'.mp3')
+        @staticmethod
+        def record(path: str, silence_threshold: float = 0.02, record_time: float = 2.0):
+            CHUNK = 1024
+            FORMAT = pyaudio.paInt16
+            CHANNELS = 1
+            RATE = 16000
+            
+            p = pyaudio.PyAudio()
+            stream = p.open(format=FORMAT, channels=CHANNELS, rate=RATE, input=True, frames_per_buffer=CHUNK)
+            frames = []
+            silent_time = 0.0
+            chunk_duration = CHUNK / RATE
+            while True:
+                data = stream.read(CHUNK, exception_on_overflow=False)
+                frames.append(data)
+                audio_np = np.frombuffer(data, dtype=np.int16)
+                volume = np.abs(audio_np).mean() / 32768.0
 
-            t = threading.Thread(target=_task)
-            t.start()
+                if volume < silence_threshold:
+                    silent_time += chunk_duration
+                    if silent_time >= record_time:
+                        break
+                else:
+                    silent_time = 0.0
 
-        def temp(paths=file.user(), name='temp', text='此音频由 e d g e t t s 库生成', voice='女-普通', speed='+0%', volumed='+0%'):
-            def _task():
-                asyncio.run(System32.mpv.mp3.generate_audio(path=paths, name=name, text=text, voice=voice, speed=speed, volumed=volumed))
-                try:
-                    playsound.playsound(paths+'\\'+name+'.mp3')
-                except Exception as e:
-                    print(f"播放出错: {e}")
-                if os.path.exists(paths+'\\'+name+'.mp3'):
-                    os.remove(paths+'\\'+name+'.mp3')
+            stream.stop_stream()
+            stream.close()
+            p.terminate()
 
-            t = threading.Thread(target=_task)
-            t.start()
+            wf = wave.open(path, 'wb')
+            wf.setnchannels(CHANNELS)
+            wf.setsampwidth(p.get_sample_size(FORMAT))
+            wf.setframerate(RATE)
+            wf.writeframes(b''.join(frames))
+            wf.close()
 
-    class mp4:
-        def show(path=None, title='mp4', arrow='none', bgcolor='black', one=False, first=False, maximization=True, width=750, hight=440):
-            if path:
-                root = tk.Tk()
-                root.bind('<Escape>', lambda event: root.destroy())
-                root.geometry(f"{width}x{hight}+{root.winfo_screenwidth() // 2 - width // 2}+{root.winfo_screenheight() // 2 - hight // 2}")
-                root.update()
-                tm.sleep(0.3)
-                root.title(title)
-                root.config(cursor=arrow)
-                def ones():
-                    root.state('zoomed')
-                    root.update()
-                    root.attributes('-fullscreen', one)
-                if one:
-                    ones()
-                root.attributes('-topmost', first)
-                root.resizable(maximization, maximization)
-                frame = tk.Frame(root, bg=bgcolor)
-                frame.config(cursor=arrow)
-                frame.pack(fill=tk.BOTH, expand=True)
-                instance = vlc.Instance('--avcodec-hw=any')
-                player = instance.media_player_new()
-                player.set_hwnd(frame.winfo_id())
-                player.set_media(instance.media_new(path))
-                player.play()
+        @staticmethod
+        def transcribe(wav_path: str) -> str:
+            SetLogLevel(-1)
+            model = Model(model_path)
+            recognizer = KaldiRecognizer(model, 16000)
+            recognizer.SetWords(True)
 
-                root.mainloop()
-            else:
-                for i in range(3):
-                    messagebox.showwarning('<<!cnm!>>', '               喂！                ')
-                for i in range(5):
-                    messagebox.showwarning('<<!cnm!>>', '🤬老子的视频呢？？？🤬')
+            wf = wave.open(wav_path, "rb")
+            if wf.getnchannels() != 1 or wf.getsampwidth() != 2 or wf.getcomptype() != "NONE": raise Exception("音频格式错误，必须 16000Hz 单声道wav")
+
+            while True:
+                data = wf.readframes(4000)
+                if len(data) == 0:
+                    break
+                recognizer.AcceptWaveform(data)
+
+            res = json.loads(recognizer.Result())
+            return res.get("text", "").strip()
 
 class lock:
     class Hash:
@@ -646,3 +751,66 @@ class lock:
                 return hashlib.sha256(text.encode('utf-8')).hexdigest()
             elif mode[0] == '256 bit':
                 return hashlib.sha512(text.encode('utf-8')).hexdigest()
+
+model_path = file.user()+r'\vosk'
+
+class vol:
+    def get_vol():
+        pythoncom.CoInitialize()
+        try:
+            device = AudioUtilities.GetSpeakers()
+            volume = device.EndpointVolume
+            return volume.GetMasterVolumeLevelScalar() * 100
+        finally:
+            pythoncom.CoUninitialize()
+
+    def set_vol(val):
+        val = max(0.0, min(100.0, val)) / 100.0
+        pythoncom.CoInitialize()
+        try:
+            device = AudioUtilities.GetSpeakers()
+            volume = device.EndpointVolume
+            volume.SetMasterVolumeLevelScalar(val, None)
+        finally:
+            pythoncom.CoUninitialize()
+
+    def mute(state: bool, debug=False):
+        pythoncom.CoInitialize()
+        try:
+            device = AudioUtilities.GetSpeakers()
+            volume = device.EndpointVolume
+            volume.SetMute(1 if state else 0, None)
+            if debug:
+                print(f"[mute] 目标={state} 实际={bool(volume.GetMute())}")
+        finally:
+            pythoncom.CoUninitialize()
+
+    def keywords(key, ToDo):
+        SetLogLevel(-1)
+        model = Model(model_path)
+        rec = KaldiRecognizer(model, 16000)
+        pa = pyaudio.PyAudio()
+        stream = pa.open(format=pyaudio.paInt16, channels=1, rate=16000,
+                         input=True, frames_per_buffer=4096)
+        stream.start_stream()
+        try:
+            while True:
+                data = stream.read(4096)
+                if rec.AcceptWaveform(data):
+                    res = json.loads(rec.Result())
+                    text = res.get("text", "")
+                    for w in list(key):
+                        if w in text:
+                            ToDo()
+                            break
+        finally:
+            stream.stop_stream()
+            stream.close()
+            pa.terminate()
+    
+    def say(text):
+        speaker.Speak(text)
+
+class Text:
+    def copy(text): pyperclip.copy(text)
+    def get(self): return pyperclip.paste()
