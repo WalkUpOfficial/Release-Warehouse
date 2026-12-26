@@ -388,7 +388,6 @@ class keys:
         System32.keys.key('ctrl-space')
         time.sleep(0.08)
 
-
 class window:
     def password(one=True, Error=['Error', 'Warning to much.\n    Try Faild.'], bind='Enter', cnt=0, title='Enter the password', show="·", sure="Next", font=('Arial', 14), width=10, text="Please enter the password :", geometry="350x150", password='123', yes=['Success', '        Correct password ! 😊        '], no=['Error', 'Incorrect password. Please try again!']):
         result = None
